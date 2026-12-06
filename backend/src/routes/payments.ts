@@ -8,6 +8,7 @@ import QRCode from 'qrcode'
 import { prisma } from '../lib/prisma'
 import { authenticate } from '../middleware/auth'
 import { buildKhqr } from '../lib/khqr'
+import { resolvePaymentQrImage } from '../lib/paymentQrImage'
 import { demoPaymentsAllowed } from '../lib/guards'
 import { isInactiveStatus } from '../lib/orderStatus'
 import { sendTelegramPaymentReceipt } from '../lib/telegram'
@@ -267,18 +268,36 @@ router.post('/aba/qr', authenticate, async (req: any, res) => {
       body,
     })
     const result = await response.json() as {
-      responseCode?: number
+      responseCode?: number | string
       responseMessage?: string
-      data?: { qr?: string; qr_url?: string }
-      status?: { code?: string; message?: string }
+      data?: { qr?: string; qrString?: string; qr_url?: string; qrImage?: string }
+      status?: { code?: number | string; message?: string }
       qrString?: string
       qrImage?: string
       abapay_deeplink?: string
     }
-    const qr = result.data?.qr || result.qrString
-    const qrImage = result.data?.qr_url || result.qrImage
-    const success = result.responseCode === 0 || result.status?.code === '0'
-    if (!response.ok || !success || !qrImage) {
+    const qr = result.data?.qr || result.data?.qrString || result.qrString
+    const providerQrImage = result.data?.qrImage || result.data?.qr_url || result.qrImage
+    const success =
+      result.responseCode === 0 ||
+      result.responseCode === '0' ||
+      result.status?.code === 0 ||
+      result.status?.code === '0'
+    if (!response.ok || !success) {
+      res.status(502).json({
+        success: false,
+        message: result.responseMessage || result.status?.message || 'ABA PayWay could not create the payment QR',
+      })
+      return
+    }
+    // Generate the displayed code from the payment payload instead of relying
+    // on a gateway-hosted image URL that may be inaccessible to the customer.
+    let qrImage: string
+    if (qr) {
+      qrImage = await QRCode.toDataURL(qr, { width: 320, margin: 1 })
+    } else if (providerQrImage) {
+      qrImage = await resolvePaymentQrImage(providerQrImage, apiBase)
+    } else {
       res.status(502).json({
         success: false,
         message: result.responseMessage || result.status?.message || 'ABA PayWay could not create the payment QR',
@@ -338,11 +357,12 @@ router.post('/aba/verify', authenticate, async (req: any, res) => {
       body: new URLSearchParams({ transaction_id: transactionId, hash }),
     })
     const result = await response.json() as {
-      responseCode?: number
+      responseCode?: number | string
       responseMessage?: string
       data?: { status?: string; amount?: string }
     }
-    if (result.responseCode === 0 && result.data?.status === 'success') {
+    const successfulResponse = result.responseCode === 0 || result.responseCode === '0'
+    if (successfulResponse && result.data?.status?.toLowerCase() === 'success') {
       await markPaid(order.id, transactionId)
       res.json({
         success: true,

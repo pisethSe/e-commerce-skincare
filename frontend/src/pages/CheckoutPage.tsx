@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { motion } from 'framer-motion'
 import {
@@ -43,6 +43,12 @@ interface PaymentConfig {
   bakong: boolean
   abaPayway: boolean
   currency: 'USD' | 'KHR'
+}
+
+interface AbaQrResponse {
+  success: boolean
+  message?: string
+  data?: { qrImage?: string; qr?: string; amount?: string }
 }
 
 interface CheckoutForm {
@@ -95,7 +101,9 @@ export default function CheckoutPage() {
     currency: 'USD',
   })
   const [abaPayment, setAbaPayment] = useState<{ orderId: string; orderNumber: string; total: number } | null>(null)
-  const [abaQr, setAbaQr] = useState<{ qrImage: string; qr: string; amount: string } | null>(null)
+  const [abaQr, setAbaQr] = useState<{ qrImage: string; qr?: string; amount?: string } | null>(null)
+  const [abaQrImageFailed, setAbaQrImageFailed] = useState(false)
+  const abaQrRequest = useRef<{ orderId: string; promise: Promise<AbaQrResponse> } | null>(null)
   const [abaSeconds, setAbaSeconds] = useState(180)
   const [abaExpired, setAbaExpired] = useState(false)
   const [verifying, setVerifying] = useState(false)
@@ -270,6 +278,7 @@ export default function CheckoutPage() {
           total: Number(orderResult.data.total),
         })
         setAbaQr(null)
+        setAbaQrImageFailed(false)
         setAbaSeconds(180)
         setAbaExpired(false)
         setStep('payment')
@@ -292,12 +301,25 @@ export default function CheckoutPage() {
   useEffect(() => {
     if (!abaPayment || !accessToken) return
     let alive = true
-    apiFetch('/api/payments/aba/qr', {
-      method: 'POST',
-      token: accessToken, headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ orderId: abaPayment.orderId }),
-    })
-      .then((r) => r.json())
+
+    let request = abaQrRequest.current
+    if (!request || request.orderId !== abaPayment.orderId) {
+      const promise = apiFetch('/api/payments/aba/qr', {
+        method: 'POST',
+        token: accessToken, headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ orderId: abaPayment.orderId }),
+      }).then(async (response): Promise<AbaQrResponse> => {
+        const json = await response.json() as AbaQrResponse
+        if (!response.ok || !json.success) {
+          throw new Error(json.message || 'Could not prepare the ABA PayWay QR code.')
+        }
+        return json
+      })
+      request = { orderId: abaPayment.orderId, promise }
+      abaQrRequest.current = request
+    }
+
+    request.promise
       .then((json) => {
         if (!alive) return
         if (json.success && json.data?.qrImage) {
@@ -306,11 +328,16 @@ export default function CheckoutPage() {
             qr: json.data.qr,
             amount: json.data.amount,
           })
+          setOrderError(null)
         } else {
-          setOrderError(json.message ?? null)
+          setOrderError(json.message || 'ABA PayWay did not return a payment QR code.')
         }
       })
-      .catch(() => {})
+      .catch((error: unknown) => {
+        if (alive) {
+          setOrderError(error instanceof Error ? error.message : 'Could not prepare the ABA PayWay QR code.')
+        }
+      })
     return () => {
       alive = false
     }
@@ -512,8 +539,17 @@ export default function CheckoutPage() {
 
           <div className="mx-5 -mt-1 rounded-b-[12px] bg-white px-5 pb-5">
             <div className="mx-auto flex h-[230px] w-[230px] items-center justify-center rounded-[12px] border border-Mneutral-100 bg-white p-3">
-              {abaQr ? (
-                <img src={abaQr.qrImage} alt="ABA PayWay KHQR payment code" className="h-full w-full object-contain" />
+              {abaQr && !abaQrImageFailed ? (
+                <img
+                  src={abaQr.qrImage}
+                  alt="ABA PayWay KHQR payment code"
+                  className="h-full w-full object-contain"
+                  onError={() => setAbaQrImageFailed(true)}
+                />
+              ) : abaQrImageFailed ? (
+                <p role="alert" className="px-3 text__14 text-[#a83636]">
+                  We couldn't display this QR code. Close this window and try again.
+                </p>
               ) : (
                 <p className="text__12 text-Mneutral-400">Preparing QR…</p>
               )}

@@ -8,9 +8,11 @@ import assert from 'node:assert/strict'
 // Import the compiled module so the suite also runs on CI's Node 22 runner,
 // which cannot load `.ts` files directly. `pretest` builds before testing.
 import { buildKhqr, crc16, parseKhqr } from '../dist/lib/khqr.js'
+import { resolvePaymentQrImage } from '../dist/lib/paymentQrImage.js'
 import { call, isServerUp, adminToken, makeUser, makeAddress, pickStockedProduct } from './helpers.mjs'
 
 const serverUp = await isServerUp()
+const abaTestMode = process.env.ABA_PAYWAY_TEST_MODE === 'true'
 
 /* ── KHQR encoder (pure unit — no server needed) ── */
 test('KHQR payload: EMVCo structure, currency, amount, and CRC checksum', () => {
@@ -71,6 +73,35 @@ test('KHQR: long merchant names and bill numbers are truncated to spec', () => {
   assert.ok(additional['05'].length <= 25, 'bill number max 25 chars')
 })
 
+test('provider QR image URLs are fetched and embedded for the storefront', async () => {
+  const expected = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/U3sAAAAASUVORK5CYII=', 'base64')
+  const image = await resolvePaymentQrImage(
+    '/qr/order-1.png',
+    'https://anajakpay.com/api',
+    async (url, options) => {
+      assert.equal(String(url), 'https://anajakpay.com/qr/order-1.png')
+      assert.equal(options?.redirect, 'error')
+      return new Response(expected, { headers: { 'Content-Type': 'image/png' } })
+    },
+  )
+
+  assert.equal(image, `data:image/png;base64,${expected.toString('base64')}`)
+})
+
+test('provider QR image resolver rejects non-image payloads', async () => {
+  await assert.rejects(
+    resolvePaymentQrImage('aHRtbA==', 'https://anajakpay.com/api'),
+    /invalid QR image data/i,
+  )
+})
+
+test('provider QR image resolver rejects URLs outside the configured gateway origin', async () => {
+  await assert.rejects(
+    resolvePaymentQrImage('https://untrusted.example/qr.png', 'https://anajakpay.com/api'),
+    /unsupported QR image URL/i,
+  )
+})
+
 /* ── Payment endpoints (server) ─────────────────── */
 
 test('GET /api/payments/config reports gateway availability', async () => {
@@ -87,6 +118,42 @@ test('ABA PayWay callback rejects browser GET requests clearly', async () => {
   const { status, body } = await call('GET', '/api/payments/aba/callback')
   assert.equal(status, 405)
   assert.equal(body.message, 'ABA PayWay callback requires POST')
+})
+
+test('ABA PayWay mock flow creates a QR and verifies payment', { skip: !serverUp || !abaTestMode }, async () => {
+  const user = await makeUser('aba')
+  const addressId = await makeAddress(user.token)
+  const product = await pickStockedProduct(1)
+  const { status: orderStatus, body: orderBody } = await call('POST', '/api/orders', {
+    token: user.token,
+    body: {
+      items: [{ productId: product.id, quantity: 1 }],
+      addressId,
+      paymentMethod: 'aba_payway',
+    },
+  })
+  assert.equal(orderStatus, 201, `order creation failed: ${orderBody.message ?? ''}`)
+
+  const { status: qrStatus, body: qrBody } = await call('POST', '/api/payments/aba/qr', {
+    token: user.token,
+    body: { orderId: orderBody.data.id },
+  })
+  assert.equal(qrStatus, 200, `QR creation failed: ${qrBody.message ?? ''}`)
+  assert.equal(typeof qrBody.data.qr, 'string')
+  assert.match(qrBody.data.qrImage, /^data:image\/png;base64,/)
+  assert.equal(qrBody.data.orderNumber, orderBody.data.orderNumber)
+
+  const { status: verifyStatus, body: verifyBody } = await call('POST', '/api/payments/aba/verify', {
+    token: user.token,
+    body: { orderId: orderBody.data.id },
+  })
+  assert.equal(verifyStatus, 200, `payment verification failed: ${verifyBody.message ?? ''}`)
+  assert.equal(verifyBody.data.paymentStatus, 'PAID')
+  assert.equal(verifyBody.data.verified, true)
+
+  const { body: paidOrder } = await call('GET', `/api/orders/${orderBody.data.id}`, { token: user.token })
+  assert.equal(paidOrder.data.paymentStatus, 'PAID')
+  assert.equal(paidOrder.data.paymentId, orderBody.data.orderNumber)
 })
 
 test('Bakong QR requires authentication and a configured account', async () => {

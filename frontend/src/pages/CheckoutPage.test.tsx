@@ -1,5 +1,6 @@
+import { StrictMode } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import CheckoutPage from './CheckoutPage'
@@ -38,11 +39,14 @@ const product: Product = {
   createdAt: '2026-01-01T00:00:00.000Z',
 }
 
-function renderCheckout() {
-  return render(
+function renderCheckout(strict = false) {
+  const checkout = (
     <MemoryRouter>
       <CheckoutPage />
-    </MemoryRouter>,
+    </MemoryRouter>
+  )
+  return render(
+    strict ? <StrictMode>{checkout}</StrictMode> : checkout,
   )
 }
 
@@ -84,6 +88,12 @@ describe('CheckoutPage', () => {
       }
       if (path === '/api/orders') {
         return jsonResponse({ success: true, data: { id: 'order-1', orderNumber: 'LUM-TEST-1' } })
+      }
+      if (path === '/api/payments/aba/qr') {
+        return jsonResponse({
+          success: true,
+          data: { qrImage: 'data:image/png;base64,test', qr: 'qr-payload', amount: '47.00' },
+        })
       }
       return jsonResponse({ success: true, data: {} })
     })
@@ -158,6 +168,32 @@ describe('CheckoutPage', () => {
     expect(screen.getByRole('radio', { name: /aba payway/i })).toBeInTheDocument()
     expect(screen.queryByRole('radio', { name: /credit \/ debit card/i })).not.toBeInTheDocument()
     expect(screen.queryByRole('radio', { name: /bakong/i })).not.toBeInTheDocument()
+  })
+
+  it('creates the ABA QR once in StrictMode and displays it', async () => {
+    renderCheckout(true)
+    const flowUser = await fillCheckoutToPayment()
+
+    await flowUser.click(screen.getByRole('radio', { name: /aba payway/i }))
+    await flowUser.click(screen.getByRole('button', { name: /pay now/i }))
+    await flowUser.click(await screen.findByRole('button', { name: 'Yes, place order' }))
+
+    expect(await screen.findByAltText('ABA PayWay KHQR payment code')).toBeInTheDocument()
+    expect(apiMock.mock.calls.filter(([path]) => path === '/api/payments/aba/qr')).toHaveLength(1)
+  })
+
+  it('replaces a failed QR image with recovery guidance', async () => {
+    renderCheckout()
+    const flowUser = await fillCheckoutToPayment()
+
+    await flowUser.click(screen.getByRole('radio', { name: /aba payway/i }))
+    await flowUser.click(screen.getByRole('button', { name: /pay now/i }))
+    await flowUser.click(await screen.findByRole('button', { name: 'Yes, place order' }))
+
+    fireEvent.error(await screen.findByAltText('ABA PayWay KHQR payment code'))
+
+    expect(screen.queryByAltText('ABA PayWay KHQR payment code')).not.toBeInTheDocument()
+    expect(screen.getByRole('alert')).toHaveTextContent(/couldn't display this qr code/i)
   })
 
   it('does not place an order when confirmation is cancelled', async () => {
