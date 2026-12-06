@@ -42,9 +42,15 @@ export async function resolvePaymentQrImage(
 
   const baseUrl = new URL(apiBase)
   const imageUrl = new URL(image, `${baseUrl.origin}/`)
+  const isGatewayHost =
+    imageUrl.hostname === baseUrl.hostname || imageUrl.hostname.endsWith(`.${baseUrl.hostname}`)
+  if (imageUrl.protocol === 'http:' && isGatewayHost) {
+    imageUrl.protocol = 'https:'
+  }
   if (
     imageUrl.protocol !== 'https:' ||
-    imageUrl.origin !== baseUrl.origin ||
+    !isGatewayHost ||
+    (imageUrl.port !== '' && imageUrl.port !== '443') ||
     imageUrl.username ||
     imageUrl.password
   ) {

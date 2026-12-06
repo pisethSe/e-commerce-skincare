@@ -196,6 +196,32 @@ describe('CheckoutPage', () => {
     expect(screen.getByRole('alert')).toHaveTextContent(/couldn't display this qr code/i)
   })
 
+  it('replaces the QR loading message when QR creation fails', async () => {
+    apiMock.mockImplementation(async (path: string) => {
+      if (path === '/api/users/addresses') {
+        return jsonResponse({ success: true, data: { id: 'addr-1' } })
+      }
+      if (path === '/api/orders') {
+        return jsonResponse({ success: true, data: { id: 'order-1', orderNumber: 'LUM-TEST-1' } })
+      }
+      if (path === '/api/payments/aba/qr') {
+        return jsonResponse({ success: false, message: 'ABA PayWay QR image request failed (404)' }, 502)
+      }
+      return jsonResponse({ success: true, data: {} })
+    })
+
+    renderCheckout()
+    const flowUser = await fillCheckoutToPayment()
+
+    await flowUser.click(screen.getByRole('radio', { name: /aba payway/i }))
+    await flowUser.click(screen.getByRole('button', { name: /pay now/i }))
+    await flowUser.click(await screen.findByRole('button', { name: 'Yes, place order' }))
+
+    expect(await screen.findByText('QR code could not be prepared.')).toBeInTheDocument()
+    expect(screen.queryByText('Preparing QR…')).not.toBeInTheDocument()
+    expect(screen.getByRole('alert')).toHaveTextContent(/image request failed/i)
+  })
+
   it('does not place an order when confirmation is cancelled', async () => {
     renderCheckout()
     const flowUser = await fillCheckoutToPayment()

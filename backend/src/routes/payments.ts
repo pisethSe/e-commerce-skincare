@@ -321,8 +321,12 @@ router.post('/aba/qr', authenticate, async (req: any, res) => {
       },
     })
   } catch (err) {
-    console.error('ABA PayWay QR failed:', err instanceof Error ? err.message : err)
-    res.status(502).json({ success: false, message: 'ABA PayWay is unavailable right now' })
+    const detail = err instanceof Error ? err.message : 'Unknown ABA PayWay QR failure'
+    console.error('ABA PayWay QR failed:', detail)
+    const message = /^(ABA PayWay returned|ABA PayWay QR image)/.test(detail)
+      ? detail
+      : 'ABA PayWay is unavailable right now'
+    res.status(502).json({ success: false, message })
   }
 })
 

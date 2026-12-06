@@ -550,6 +550,10 @@ export default function CheckoutPage() {
                 <p role="alert" className="px-3 text__14 text-[#a83636]">
                   We couldn't display this QR code. Close this window and try again.
                 </p>
+              ) : orderError ? (
+                <p role="status" className="px-3 text__14 text-[#a83636]">
+                  QR code could not be prepared.
+                </p>
               ) : (
                 <p className="text__12 text-Mneutral-400">Preparing QR…</p>
               )}

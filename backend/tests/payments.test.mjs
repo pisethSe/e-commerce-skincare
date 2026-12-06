@@ -102,6 +102,20 @@ test('provider QR image resolver rejects URLs outside the configured gateway ori
   )
 })
 
+test('provider QR image resolver upgrades HTTP links for gateway subdomains', async () => {
+  const expected = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/U3sAAAAASUVORK5CYII=', 'base64')
+  const image = await resolvePaymentQrImage(
+    'http://cdn.anajakpay.com/qr/order-2.png',
+    'https://anajakpay.com/api',
+    async (url) => {
+      assert.equal(String(url), 'https://cdn.anajakpay.com/qr/order-2.png')
+      return new Response(expected, { headers: { 'Content-Type': 'image/png' } })
+    },
+  )
+
+  assert.equal(image, `data:image/png;base64,${expected.toString('base64')}`)
+})
+
 /* ── Payment endpoints (server) ─────────────────── */
 
 test('GET /api/payments/config reports gateway availability', async () => {
